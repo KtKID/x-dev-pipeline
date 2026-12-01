@@ -6,213 +6,22 @@
 
 > 给 AI coding agent 一套可审计的开发工作流：确认需求，写清技术设计，追踪关键约束，用真实证据支撑交付结论。
 
-`x-dev-pipeline` 把开发过程组织成一条可追溯的交付链：
-
-| 产物 | 承载内容 |
-|---|---|
-| `spec.md` | 用户可感知的功能、验收场景、已确认关键约束 |
-| `tech-design.md` | 模块、协议、数据流、技术决策与编号测试用例 |
-| `dev-checklist.md` | 单个 task 的唯一交付文件：任务行、场景与用例回指、进度，末尾「结果」记用例对应、改动行覆盖率和问题处置 |
-| `evidence/` | 原始输出：测试日志、覆盖率记录、截图、人工验证记录、功能检查回执 |
-
-需求、设计、任务和证据通过稳定编号关联，每一步都能追到依据、实现位置和实际结果。能用脚本判断的（编号、状态、测试是否通过、覆盖率是否 100%）全交给 `xdev`，agent 只做脚本判断不了的事。
-
-## 两条工作路径
-
-完整需求走设计先行的主线，具体小改动走一个 agent 做完的精简 task，两条路径用同一套 `xdev start / coverage / check`。
-
-```mermaid
-flowchart LR
-    A["x-ask-spec<br/>问清需求再写 spec"] --> B["x-tech-design"]
-    B --> C["x-req"]
-    C --> D["x-dev<br/>实现 + 测试全绿 + 覆盖率 100%"]
-    D --> E["x-verify-spec<br/>验收一次：功能检查 + xdev check"]
-    E --> G["交付"]
-```
-
-```text
-小任务：
-x-qdev · 一份 task 文档：需求 → 局部设计 → 测试 → 实现 → 证据
-       → x-verify-spec 验收（写了场景的做一次功能检查）
-```
-
-`x-tech-design` 是任务拆解的必经前置。每个任务只查本轮 spec 和 tech-design 写的场景、约束和设计；全项目的约束、开发规范、代码规范、死代码和性能不在每个任务里查，交给定期巡检 `x-code-audit`（适合每晚跑）；`x-verify-tech` 是巡检里核对设计和约束的方法，也可以单独调用。
-
-## 主线：需求 → 技术设计 → 任务 → 开发
-
-### 1. x-ask-spec · 问清需求，再写 spec
-
-需求入口统一为 `x-ask-spec`。它的主体是讨论：agent 用苏格拉底式提问和用户把需求聊清楚——先用大白话复述理解，再按正常情况、边界、出错、不做什么、怎么算做完五类一轮轮追问（每轮 2–3 个），直到双方都没有疑问，用户认可最终复述后才写 spec。spec 文档只是讨论结果的落盘。用户说过的、代码里查得到的不重复问。
-
-一份 spec 管一块数据，长期维护，新 feat 随时间追加，已有行为在原位置更新。需求写进哪份 spec 见 [spec 范围](skills/x-ask-spec/references/spec-scope.md)：
-
-```text
-docs/spec/<spec-name>/spec.md
-```
-
-讨论结束、用户认可最终复述后，才把结论局部写进所属 spec。文档保留结论、必要依据和可观察结果；讨论过程留在对话中。没定的问题写进「待决项」，用户明确保留的后续功能标成后面的期次。
-
-每个 `featNN` 对应一个用户可感知的功能，通过 Given/When/Then 场景描述本次目标所需的正常、边界和异常行为。THEN 写用户可以观察到的结果。feat 和场景编号长期稳定，新增接续编号，修改沿用原编号，移除保留可追溯记录。
-
-spec 同时记录用户已确认的关键约束：哪些规则必须持续成立，哪些结果必须避免。约束使用稳定编号 `C1`、`C2` 等，写清适用范围、可观察判据、确认依据与关联场景。用户对代码怎么组织的要求（分层、依赖、选型、不许做的事）也是约束，开头写“架构：”；对全项目都成立的写进 `engineering` spec。
-
-约束只是任务的一部分：要做的事在场景里，约束只限制怎么做。只满足约束、场景没做完，不算完成。
-
-本次选定范围明确列出交给技术设计和开发的 feat、场景及完成条件；长期待办保留后续推进状态。一期最多 5 个 feat，超出的标成 2 期、3 期写进同一份 spec，等本期交付后再讨论。一份 spec 管一块数据，划分规则见 [spec 范围](skills/x-ask-spec/references/spec-scope.md)。技术设计承接本轮已确认范围与内容基线。
-
-### 2. x-tech-design · 写技术设计（不需要用户确认）
-
-读取已确认 spec、现有代码与适用开发规范，在 spec 同目录生成：
-
-```text
-docs/spec/<spec-name>/tech-design.md
-```
-
-技术设计聚焦本轮 feat 和直接涉及的模块，写清允许改动的范围、必须满足的接口与状态约束，以及可观察的验收结果。内部实现由开发者决定。每个 feat 的主路径必须由 Smoke 用例覆盖，多个 feat 可以共用同一条 Smoke。
-
-设计条目使用稳定编号 `D01`、`D02` 等。关键约束映射到对应机制和编号用例：
-
-```text
-spec：C1 关键约束
-          ↓
-tech-design：D01 落实机制 → 用例 T1、T2
-          ↓
-checklist：分配到具体 task / 任务行
-          ↓
-checklist「结果」：用例对应到测试函数、改动行覆盖率 100%
-```
-
-每个用例定义依据、前提、触发、预期结果、禁止结果及验证层级。用例正文统一维护在 `tech-design.md`，下游通过 ID 回指。
-
-技术设计不需要用户确认，写完直接交给 x-req；只有需要用户拍板的边界取舍才单独问。每条 D 写明回指的场景和 C，需求变化时按 [需求变化同步](skills/x-tech-design/references/change-sync.md) 顺着编号更新 D、T、任务行和测试。
-
-### 3. x-req · 按需求和设计拆任务
-
-按 feat 分组生成单个 task 的开发清单：
-
-```text
-docs/spec/<spec-name>/tasks/<task-name>/dev-checklist.md
-```
-
-拆解前核对 spec 及其用户确认记录、技术设计，以及需要用户拍板的取舍的答复。设计覆盖本轮 feat，适用关键约束均有机制和完整用例，才具备拆解条件。
-
-任务行通过 `featNN 场景M` 回指功能预期，在任务说明中引用 `C`、`D` 和用例编号。例如：
-
-```text
-T3 · 集成验证重试结果（C1；D01；用例 T1、T2）
-```
-
-“任务行 T1”与“用例 T1”分别属于 checklist 和技术设计。
-
-全部 task 合并覆盖本轮选定范围的所有场景，以及适用关键约束的全部用例。长期待办按后续选定范围继续拆解。单个 checklist 按实现顺序排列，涉及文件依据设计确定，影响文件树与文件列一一对应。
-
-涉及鉴权、持久化、迁移、并发或不可逆操作的行标记为 `高:<依据>`，验证包含 smoke 或以上真实链路。
-
-### 4. x-dev · 逐行开发，覆盖率到 100%
-
-x-dev 一次执行一个 task，沿 checklist 的 spec 与设计指针读取场景、约束、机制和用例主定义。开工先 `xdev start` 记下代码基线（当前 git commit），之后所有覆盖率都和它比。
-
-适合自动化的新行为按 TDD 执行：
-
-1. 写测试并取得有效红灯，确认失败来自目标行为缺失或违约。
-2. 在声明文件范围内实现，让测试变绿。
-3. 在 checklist「结果 / 用例对应」表登记用例和测试函数，任务行标为 `[x] 🟢`。
-
-全部行完成后运行：
-
-```bash
-xdev coverage <task> --cmd "<全量测试命令>" --report <覆盖率报告>
-```
-
-它真的跑测试，读覆盖率报告（lcov、Cobertura XML、coverage.py JSON、Go coverprofile），算出“和代码基线相比改过的代码行有几行被测试跑到”，测试文件和文档不算。不到 100% 就列出没跑到的 `文件:行`，agent 补测试再跑，直到 100%。
-
-覆盖率是开发者自己跑、自己补的。覆盖率只说明代码被跑到了，测试是不是真的在测，由验收时的功能检查查一次。
-
-## 验收：开发后只查一次
-
-| 环节 | 做什么 | 结论 |
-|---|---|---|
-| 功能检查（子 agent，便宜的模型，只跑一次） | 任务文档和本轮设计都做完了没有：本轮场景、约束和设计 D 都做到了，没漏做、没多做；测试是不是真的在测：没有在测试里重写业务逻辑、没 mock 掉被测对象、断言不是恒真，并且真的测到了场景的预期结果 | 回执存 `evidence/feature-check.md`，P0/P1 不通过，P2 只登记 |
-| `xdev check`（脚本） | 机械核对：编号与结构、需求变化已同步、每行 🟢、每个场景都有通过的用例、每个用例对应真实测试函数、高风险行有真实链路用例、测试通过且改动行覆盖率 100%、功能检查回执通过、之后代码和测试都没再改 | 通过 / 不通过（列出每一项） |
-
-两者都属于 x-verify-spec。risk Q0（纯技术、无场景）不做功能检查，只跑 `xdev check`；Q1–Q3 都做一次同样的功能检查。
-
-发现问题退回开发者一次修完。修完重跑 `xdev coverage`，代码或测试改过就整份重做功能检查，再跑 `xdev check`；修复轮数最多 3 轮。处置写进 checklist「问题与处置」，不另建报告文件。
-
-多 agent 协作时，每组交回后由主 agent 在这组分支上自己跑 `xdev coverage --out` 核对（不照抄工人的结论），不过就打回原工人；全部合并后整体跑一次覆盖率，再验收一次。
-
-## x-qdev · 小任务精简路径
-
-x-qdev 用一份任务文档记录小改动：①需求与变更、②精简技术设计、③测试用例与变化、④技术实现、⑤验证结果（用例对应、覆盖率、问题与处置）。功能正文随所属 spec 持续维护，task 记录本次变化、回指和证据。
-
-唯一停点是 spec 增量：写了场景的改动，先把归属、场景原文和改法给用户确认，确认后连续做完设计、实现、文档同步和验收。新建 spec、场景跨两份以上 spec 或源码文件超过 3 个时调 x-tech-design，否则在②简写。按 [风险规则](skills/x-qdev/references/risk-rules.md) 有一条答“是”就停下转主线。
-
-```text
-x-qdev → xdev start → 测试先行实现 → xdev coverage（100%）
-       → x-verify-spec（写了场景的做功能检查 + xdev check）→ 交付
-```
-
-## 可选：Spec 对抗性风险复核
-
-`x-adversarial-risk` 在任务拆解前复核 spec 的风险假设，利用历史失败经验构造最小反例，将补充场景以可追溯来源写入 spec。
-
-```text
-x-ask-spec → x-adversarial-risk → x-tech-design → x-req
-```
-
-风险审查与 Bug 沉淀共享用户级语料，调用方可指定其他路径。新增行为或约束由 `x-ask-spec` 确认后回写功能 spec，同步相关设计。带风险版本标记的 spec 审查仍为 pending 时，x-req 阻断拆解。
-
-## 命令
-
-| 命令 | 职责 |
-|---|---|
-| `/x-ask-spec` | 统一需求入口：苏格拉底式和用户讨论清楚需求，再增量写进所属 spec；一期最多 5 个 feat |
-| `/x-tech-design` | 基于已确认 spec 写技术设计，定义机制与编号用例；需求变化时按编号同步 |
-| `/x-req` | 基于已确认 spec 和技术设计拆 task，分配场景、约束与用例 |
-| `/x-dev` | 执行单个 task，测试先行，改动行覆盖率到 100% |
-| `/x-verify-spec` | 开发后唯一的验收：一次功能检查 + `xdev check` 机械核对 |
-| `/x-verify-tech` | 核对实现是否符合技术设计、开发规范和架构约束（代码巡检用的方法，也可单独用） |
-| `/x-qdev` | 小任务单文档精简路径 |
-| `/x-fix` | 按 x-cr 的 CR 报告修复，修复证据写回同一份报告 |
-| `/x-cr` | 调查正确性问题、模块、diff 或 PR |
-| `/x-adversarial-risk` | 复核 spec 风险假设，补充可追溯反例场景 |
-| `/x-multi-llm-align` | 对齐协议、数据结构或流程 |
-| `/x-code-audit` | 定期代码巡检，也可查单个模块：lint 配置、死代码、文档对代码、模块、架构、性能，一次一份报告 |
-
-## 确定性引擎
-
-`skills/x-dev/scripts/xdev.py` 是统一 CLI 入口：当前格式 task 的规则在 `skills/x-req/scripts/checklist_engine.py`，开发与交付核对在 `skills/x-dev/scripts/delivery.py`。旧 `spec_version: 3` 契约包继续由 `req.py`、`validator.py`、`verify.py` 处理。
-
-```text
-scaffold <task-dir>               创建 checklist，自动填头部和拆解基线
-validate [task...]                结构、编号、并行组、依赖、risk 校验
-status / graph <task-dir>         进度；按并行组和依赖算派工批次
-impact / baseline <task-dir>      需求变化列出要同步的 D/T/行/测试；同步后记新基线
-start <task>                      记代码基线（git HEAD）
-coverage <task> --cmd ... --report ...   跑测试，算改动行覆盖率，不到 100% 退出 1
-check <task>                      交付机械核对
-verify <task-dir>                 仅旧契约包
-```
-
-`<task>` 是 `docs/spec/<spec-name>/tasks/<task-name>/`，start / coverage / check 也接受 qdev 的 task `.md`。历史 `dev-pipeline/tasks/` 目录作为可读档案保留，不再获得运行时校验或编排支持。
-
-## x-spec2 pilot 计量
-
-`skills/pipeline-efficiency-benchmark/scripts/metrics.py` 从一个显式 Codex rollout JSONL，或保存后的子 agent 完成通知中记录一次 x-spec2 eval。最小 measurement 包含执行来源 ID、模型、仓库 SHA、prompt 哈希、耗时、provider 返回的真实总 token，以及独立 grader 给出的断言通过率。
-
-```bash
-python3 skills/pipeline-efficiency-benchmark/scripts/metrics.py extract \
-  --timing <run-dir>/timing.json \
-  --metadata <run-dir>/eval_metadata.json \
-  --grading <run-dir>/grading.json \
-  --output <run-dir>/measurement.json
-
-python3 skills/pipeline-efficiency-benchmark/scripts/metrics.py aggregate-spec2 deprecated/x-spec2-workspace/iteration-2
-```
-
-退出码 0 表示提取或聚合成功；1 表示可读取的样本违反 fresh-session、rubric 隔离或 paired 可比性边界；2 表示参数、IO、JSON 或 schema 错误。单个 paired run 标记为 `pilot: true`，它用于证明测量流程成立，稳定效果判断需要更多题目与重复运行。
-
-## 安装
+## 目录
+
+- [1. 安装](#1-安装)
+- [2. Skill 介绍](#2-skill-介绍)
+  - [2.1 主线](#21-主线)
+  - [2.2 小任务](#22-小任务)
+  - [2.3 查问题与修问题](#23-查问题与修问题)
+  - [2.4 巡检](#24-巡检)
+  - [2.5 辅助（测试中）](#25-辅助测试中)
+  - [2.6 评测工具](#26-评测工具)
+- [3. Eval（优化中）](#3-eval优化中)
+- [License](#license)
+
+## 1. 安装
+
+需要 git 和 Python 3。主线、x-cr 和 x-code-audit 的脚本只用 Python 标准库。开发阶段要算覆盖率，你的项目需要装好对应语言的覆盖率工具。
 
 仓库同时提供 Claude Code 与 Codex 的 manifest：
 
@@ -223,7 +32,17 @@ python3 skills/pipeline-efficiency-benchmark/scripts/metrics.py aggregate-spec2 
 .agents/plugins/marketplace.json
 ```
 
-Claude Code：
+### 1.1 Claude Code
+
+一行安装（需要 bash）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KtKID/x-dev-pipeline/main/install.sh | bash
+```
+
+脚本把仓库放到 `~/.claude/plugins/x-dev-pipeline` 并注册插件。再次运行就是更新：它会把这个目录重置到远端 `main`，你在里面对仓库文件做的修改会丢失。
+
+手动安装：
 
 ```bash
 git clone https://github.com/KtKID/x-dev-pipeline.git ~/.claude/plugins/x-dev-pipeline
@@ -231,9 +50,100 @@ claude plugin marketplace add ~/.claude/plugins/x-dev-pipeline/.claude-plugin/ma
 claude plugin install x-dev-pipeline@x-dev-pipeline --scope user
 ```
 
-Codex：把 `.agents/plugins/marketplace.json` 中的仓库条目加入 marketplace，重启 Codex 后从本地插件目录安装 `x-dev-pipeline`。
+### 1.2 Codex
 
-## 状态标记
+手动安装：把 `.agents/plugins/marketplace.json` 中的仓库条目加入 marketplace，重启 Codex 后从本地插件目录安装 `x-dev-pipeline`。
+
+Windows 可以在克隆下来的仓库根目录运行：
+
+```powershell
+.\install-codex.ps1
+```
+
+脚本把仓库同步到 `~/.codex/plugins/x-dev-pipeline`，并更新 marketplace 配置。同步用的是镜像方式，目标目录里多出来的文件会被删除。完成后重启 Codex。
+
+### 1.3 第一条命令
+
+装好后，从描述一个需求开始：
+
+```text
+/x-ask-spec 给设置页加一个深色模式开关
+```
+
+## 2. Skill 介绍
+
+完整需求走设计先行的主线；范围明确、低风险的小改动走 `x-qdev`，由一个 agent 走完。两条路径用同一套 `xdev start / coverage / check`。
+
+```mermaid
+flowchart LR
+    A["x-ask-spec<br/>问清需求再写 spec"] --> B["x-tech-design"]
+    B --> C["x-req"]
+    C --> D["x-dev<br/>实现 + 测试全绿 + 覆盖率 100%"]
+    D --> E["x-verify-spec<br/>验收：功能检查 + xdev check"]
+    E --> G["交付"]
+    Q["x-qdev<br/>小任务：一份 task 文档"] --> E
+```
+
+需求、设计、任务和证据通过稳定编号关联，每一步都能追到依据、实现位置和实际结果。能用脚本判断的（编号、状态、测试是否通过、覆盖率是否 100%）交给 `xdev`，agent 做脚本判断不了的事。主线的产物如下：
+
+| 产物 | 承载内容 |
+|---|---|
+| `spec.md` | 用户可感知的功能、验收场景、已确认关键约束 |
+| `tech-design.md` | 技术边界、设计条目与编号测试用例 |
+| `dev-checklist.md` | 单个 task 的唯一交付文件：任务行、场景与用例回指、进度，末尾「结果」记用例对应、改动行覆盖率和问题处置 |
+| `evidence/` | 原始输出：测试日志、覆盖率记录、截图、人工验证记录、功能检查回执 |
+
+### 2.1 主线
+
+#### x-ask-spec
+
+- **做什么：** 和你讨论清楚需求，再写进 spec。agent 先用大白话复述理解，再按正常情况、边界、出错、不做什么、怎么算做完五类追问，每轮 2–3 个问题。你认可最终复述后才动笔；写入前还会列出每条场景写进哪份 spec，连同新增内容给你确认。
+- **什么时候用：** 想新增功能、调整现有行为、讨论产品取舍或确定验收条件时。即使只有一句“给列表加个导出”，也从这里开始。只想讨论、不要文档也可以。
+- **产出什么：** `docs/spec/<spec-name>/spec.md`。
+  - 一份 spec 管一块数据，长期维护，划分方法见 [spec 范围](skills/x-ask-spec/references/spec-scope.md)。
+  - 功能按 `featNN` 编号，用 GIVEN / WHEN / THEN 场景描述。
+  - 关键约束编号 `C1`、`C2`；对代码组织方式的要求以“架构：”开头。约束只限制怎么做，场景没做完就不算完成。
+  - 一期最多 5 个 feat，其余标成 2 期、3 期；没定的事写进「待决项」。
+
+#### x-tech-design
+
+- **做什么：** 把本轮需求转成开发和验收的边界：必须遵守的接口、数据归属和失败后的状态，以及编号测试用例。内部实现由开发者决定。每个 feat 的交付路径都要有 Smoke 用例覆盖。
+- **什么时候用：** spec 确认之后、拆任务之前。设计不需要你确认；只有会改变产品结果的取舍才单独问你。
+- **产出什么：** 与 spec 同目录的 `tech-design.md`。设计条目编号 `D01`、`D02`，每条注明对应的场景和约束。需求变了按 [需求变化同步](skills/x-tech-design/references/change-sync.md) 顺着编号更新。
+
+#### x-req
+
+- **做什么：** 按可独立交付的范围把本轮需求拆成 task，给每个任务行分配场景、约束和用例，再分好并行组。按任务量决定组数，改到同一个文件的行必须同组。
+- **什么时候用：** 技术设计写完、准备开发时。
+- **产出什么：** `docs/spec/<spec-name>/tasks/<task-name>/dev-checklist.md`，含任务表、影响文件树和 risk 等级。涉及登录与权限、已有数据迁移、防并发或防重复、不可撤销操作的行标为高风险，不能只用单元测试验证。
+
+#### x-dev
+
+- **做什么：** 一次执行一个 task。能自动化的新行为先写测试，确认它因为功能缺失而失败，再写实现。完成要同时满足两条：项目全量测试全绿，本次改动的代码行 100% 被测试跑到。清单里有多个并行组时，可以派给多个子 agent，由主 agent 核对和合并，见 [多 agent 协作开发](skills/x-dev/references/parallel-dev.md)。
+- **什么时候用：** `dev-checklist.md` 准备好之后。
+- **产出什么：** 代码和测试；`dev-checklist.md` 末尾的「结果」；`evidence/` 里的原始输出。涉及 Web 界面时，agent 要在浏览器里实际操作并截图。
+
+##### xdev 命令
+
+`skills/x-dev/scripts/xdev.py` 是主线脚本的统一入口。下面的 `xdev` 指 `python3 <x-dev skill 目录>/scripts/xdev.py`。
+
+```text
+scaffold <task-dir>               创建 checklist，自动填头部和拆解基线
+validate [task...]                结构、编号、并行组、依赖、risk 校验
+status / graph <task-dir>         进度；按并行组和依赖算派工批次
+impact / baseline <task-dir>      列出需求变化后要同步的内容；同步后记新基线
+start <task>                      记代码基线（git HEAD）
+coverage <task> --cmd ... --report ...   跑测试，算改动行覆盖率，不到 100% 退出 1
+check <task>                      交付机械核对
+usage start|fill|sum <spec.md>    记录和汇总 token 用量
+verify <task-dir>                 仅旧契约包
+```
+
+`<task>` 是常规 task 目录；`start`、`coverage`、`check` 也接受 qdev 的 task `.md`。覆盖率支持 lcov、Cobertura XML、coverage.py JSON 和 Go coverprofile，只统计相对代码基线改过的代码行，测试文件和文档不算。各语言的命令见 [证据约定](skills/x-dev/references/test-reporting.md)。
+
+旧 `spec_version: 3` 契约包仍由旧脚本处理。历史 `dev-pipeline/tasks/` 目录作为可读档案保留，不再做运行时校验或编排。
+
+##### 状态标记
 
 | 标记 | 含义 |
 |------|------|
@@ -244,6 +154,143 @@ Codex：把 `.agents/plugins/marketplace.json` 中的仓库条目加入 marketpl
 | `[x] 🟢` | 测试通过，用例已登记 |
 | `[x] ✅` | 已完成（x-verify-spec 验收通过） |
 | `[ ] ↗️` | 已升级给用户或主线 |
+
+##### token 用量
+
+每一期的用量记在所属 spec 的「用量」表里：讨论需求、换会话接着开发、修 bug 各记一行。开始时用 `xdev usage start` 加一行，验收通过或修 bug 交付时用 `xdev usage fill` 填数，`xdev usage sum` 按期次和工具汇总。数字来自本机的 Claude Code 或 Codex 会话记录，读不到云端会话。两种工具的统计口径不同，分开加总。
+
+#### x-verify-spec
+
+- **做什么：** 开发后唯一的一道验收，范围只到本轮任务文档、spec 和 tech-design。分两步：
+  1. **功能检查：** 派一个便宜的子 agent 查有没有漏做、多做，以及测试是否真的测到了场景要的结果。
+  2. **`xdev check`：** 脚本核对编号、状态、场景到用例再到测试的对应关系、测试结果、改动行覆盖率和功能检查回执。
+- **什么时候用：** `x-dev` 或 `x-qdev` 做完之后。risk Q0（纯技术、没有场景）和没写场景的 qdev 跳过功能检查。qdev 另外人工核对三项，包括 spec 确认记录。
+- **产出什么：** 验收结论：通过、不通过或未完成。功能检查回执存为 `feature-check.md`。P0、P1 问题退回开发者修，P2 只登记，最多修 3 轮。
+
+全项目的约束、开发规范、代码规范、死代码和性能不在单个任务里查，交给 [巡检](#24-巡检)。
+
+### 2.2 小任务
+
+#### x-qdev
+
+- **做什么：** 一个 agent 用一份 task 文档走完小改动，分五段：需求与变更、精简技术设计、测试用例与变化、技术实现、验证结果。测试和覆盖率要求与 `x-dev` 相同。
+  - 改动需要写场景或约束时，先把写进哪份 spec、增量原文和改法给你确认，确认后连续做完。只记变更时不停。
+  - 新建 spec、场景跨两份以上 spec，或要改的源码文件超过 3 个时，调用 `x-tech-design`。
+  - 命中任何一条 [风险规则](skills/x-qdev/references/risk-rules.md) 就停下，转主线。
+- **什么时候用：** 范围明确、低风险的小功能、配置修改和修复。你直接报的 bug 也走这里。
+- **产出什么：** `docs/spec/<spec-name>/tasks/task-<name>.md`、同目录的 `task-<name>-evidence/`，以及同步更新的 spec。
+
+### 2.3 查问题与修问题
+
+#### x-cr
+
+- **做什么：** 查代码对不对。先找判断依据（spec 场景、约束、设计条目；没有 spec 时看接口文档、调用方和已有测试），再针对每条规则构造最小反例，顺着代码路径验证。已知 bug 原因不明时逐个排除可能原因。它只出报告，不改代码和 spec。
+- **什么时候用：** “这里结果不对”“帮我查原因”，或者 review 一个模块、文件、diff、PR 的正确性。
+- **产出什么：** 一份 CR 报告 `cr-<时间>.md`，放在对应 task 的 CR 目录；不属于任何 task 时放仓库根目录 `reports/cr/`。问题编号 `B1`、`B2`，严重度分 P0、P1、P2。
+
+#### x-fix
+
+- **做什么：** 按 CR 报告逐条修复。每个 P0、P1 留一条修复前失败、修复后通过的测试，跑项目全量测试。不修报告以外的问题。
+- **什么时候用：** `x-cr` 出了报告、你要修的时候。直接报的 bug 走 `x-qdev`；验收查出的问题由开发者在原任务里修。
+- **产出什么：** 代码和测试的修改；修复结果与证据写回同一份 CR 报告。
+
+### 2.4 巡检
+
+#### x-code-audit
+
+- **做什么：** 查全项目或指定模块里慢慢变坏的地方，分六层，从便宜到贵：L1 机器检查配置、L2 死代码、L3 文档对代码、L4 模块审查、L5 架构审查、L6 性能。能用脚本或工具判断的不让模型读代码去猜。
+- **什么时候用：** 适合每晚定时跑（首次全量，之后查上次巡检以来变化的部分），也可以随时点名查一个模块。定时任务需要你自己配置。
+- **产出什么：** 一次一份报告 `reports/audit/audit-<检查 ID>.md`，问题按 P0 到 P2 排列，写明是什么、影响、位置和证据。巡检不改代码、配置和文档。
+
+#### x-verify-tech
+
+- **做什么：** 核对实现是否符合技术设计、[共用开发规范](skills/x-tech-design/references/development-rules.md) 和架构约束。先列约束清单，再对照代码，能跑的检查实际跑，逐项给出通过、失败或未验证。
+- **什么时候用：** 它是 `x-code-audit` 架构层核对已定设计和约束的方法，也可以单独调用。单个任务的验收不跑它。
+- **产出什么：** 单独使用时在对话里给核对回执；在巡检里结果并入巡检报告。
+
+### 2.5 辅助（测试中）
+
+> 这一节的 5 个 skill 还在测试中。
+
+#### x-adversarial-risk（测试中）
+
+- **做什么：** 复核 spec 的风险假设：从历史失败经验中召回相关条目，构造最小反例，在现有场景区分不出对错时补充场景。经你确认也可以不用经验库。
+- **什么时候用：** spec 写好之后、拆任务之前，针对风险较高的需求。
+- **产出什么：** 更新后的 spec：补充的场景（如有）和对抗性审查记录。
+
+#### x-bug2rag（测试中）
+
+- **做什么：** 把 bug 整理成可复用的失败经验：什么场景、错误实现、正确实现、怎么区分。只收能脱离具体项目复用的条目。
+- **什么时候用：** 修完一个值得记的 bug，或从 CR 报告、复盘、issue 列表批量提取经验时。
+- **产出什么：** 用户级经验库，默认是 `~/.x-dev-pipeline/rag/risk-catalog.md`。
+
+#### x-dev-rag-call（测试中）
+
+- **做什么：** 用本地 Embedding 模型，从你指定的 Markdown 或纯文本文件、目录里召回最相关的几段原文。需要 `uv`；默认命令离线运行，依赖和模型要事先在本地缓存好。
+- **什么时候用：** 要从错题集或经验集里找相关内容时；`x-adversarial-risk` 也用它召回。
+- **产出什么：** TopN 原文及其来源。
+
+#### x-feat-doc（测试中）
+
+- **做什么：** 用大白话给一个功能模块写说明：功能、设计理念、使用方式、代码说明和相关 spec 索引。缺少依据的内容会问你或标为待确认。
+- **什么时候用：** 需要给模块写说明、整理 readme，或想知道模块由哪些 spec 构建时。
+- **产出什么：** 模块目录里的 `readme.md`。先交草稿给你检查。
+
+#### x-multi-llm-align（测试中）
+
+- **做什么：** 让两个子 agent 分别站在两个实现方的立场，多轮审改同一份约定。意见由你在两边之间传递，关键决定由你拍板。
+- **什么时候用：** 对齐接口协议、数据结构或流程时。
+- **产出什么：** 一份按轮次追加的讨论文档，记录反馈、决议和理由。
+
+### 2.6 评测工具
+
+这两个 skill 用来评测管线本身，普通开发任务用不到。
+
+#### pipeline-eval-report
+
+- **做什么：** 按评分标准评审一次真实的管线执行，记录证据、扣分和问题最早出现的阶段，并整理 token 与耗时。
+- **什么时候用：** 评审模型根据题目生成的 spec、任务清单、代码或验收结果，或做跨模型、跨版本比较时。读取运行数据依赖 Mavis 的本地数据库。
+- **产出什么：** `pipeline-data/runs/<run-id>/` 下的评测记录和 `evaluation-report.md`。
+
+#### pipeline-efficiency-benchmark
+
+- **做什么：** 在隔离的工作区里对比 skill 修改前后的效果和开销：评分、token、耗时、工具调用和金额。
+- **什么时候用：** 想验证一次 skill 优化是否值得采用时。需要 Python 3.10 以上。
+- **产出什么：** 每轮的运行记录、横向对比和验收报告。
+
+## 3. Eval（优化中）
+
+> 这一章还在优化。现有题目能不能真正测出 skill 的问题，目前没有确认。接下来的方向是把题目当测试用例来设计：每道题测对应 skill 的一个不同方面。整理完成前，这里只说明测法和结论的边界，不列题目和分数。
+
+### 3.1 怎么测，分数能说明什么、不能说明什么
+
+**怎么测**
+
+现有题目分两类，放在 [`evals/`](evals/)：
+
+| 类型 | 做法 | 评分 |
+|---|---|---|
+| 判题 | 让便宜的模型读指定的规则文件和一组虚构情境，写出判断 | 脚本和预设答案比对 |
+| 实操 | 在埋了问题和陷阱的小项目上实际运行 skill | 脚本检查报告、改动等产出；部分修复题另跑答题方看不到的测试 |
+
+能机械判断的规则（编号引用、依赖无环、覆盖率核对等）另外由 [`test/`](test/) 里的单元测试覆盖，不用模型判题。
+
+答案和考点放在 `evals/answers/`，题面要求答题 agent 不读。题目和答案在同一个仓库里，这种隔离主要靠提示词约束。
+
+**能说明什么**
+
+- **判题：** 在给定的规则文件和题目下，参加测试的模型能否得出预期判断。答错时，可以回头检查是规则没写清、题目有问题，还是模型判断错误。
+- **实操：** 在这几个小项目里，有没有找到埋的问题、避开陷阱，产出是否符合脚本检查的要求。
+- **脚本测试：** 测试覆盖到的机械规则是否按预期工作。
+
+**不能说明什么**
+
+- **不能说明 skill 在真实开发中有没有问题。** 判题题面都指定了要读的文件，不少还限定了可选答案，测不到 skill 会不会被正确触发、整套流程会不会照着走。
+- **题目数量不等于覆盖面。** 现有题目里有多道在测同一条规则。
+- **全对不等于 skill 没问题。** 一部分题目和规则是根据错题结果改过再重跑的，不是盲测。
+- **不能说明用这套管线比不用好。** 目前没有“不带 skill”的对照组。
+- **不能说明整条链路可靠。** 还没有从 spec 到技术设计再到开发的全链路实操题。
+- **不能说明结果稳定，或能推广到其他模型和项目。** 实操项目小，运行次数少。
 
 ## License
 
